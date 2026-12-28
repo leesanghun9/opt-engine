@@ -14,39 +14,60 @@ from datetime import date, datetime, timedelta
 from . import bandit
 
 
-def plan(arms, results, new_patients, run_date, min_share, discount, rng, prior=(1.0, 1.0)):
+def plan(
+    arms,
+    results,
+    new_patients,
+    run_date,
+    min_share,
+    discount,
+    rng,
+    prior=(1.0, 1.0),
+    costs=None,
+    expected_revenue=None,
+):
     """Decide an arm for every new patient, without any I/O.
 
     Args:
         arms: Active arm names.
-        results: ``(arm, outcome_date, successes, failures)`` rows.
+        results: ``(arm, outcome_date, successes, failures)`` rows. For profit,
+            each row also has ``revenue`` and the sum of squared revenues.
         new_patients: Patient ids without an assignment.
         run_date: Allocation date. Only earlier results count.
         min_share: Share of the batch reserved for every arm.
         discount: Daily weight applied to older results.
         rng: Random number generator.
         prior: Alpha and beta of the Beta prior.
+        costs: Operating cost per patient by arm, for profit.
+        expected_revenue: Prior guess of revenue per success. Giving it switches
+            from maximizing success to maximizing profit.
 
     Returns:
         One ``(patient_id, arm, detail_json)`` row per patient.
     """
-    weighted = {arm: [0.0, 0.0] for arm in arms}
+    weighted = {arm: [0.0, 0.0, 0.0, 0.0] for arm in arms}
     latest = run_date - timedelta(days=1)
-    for arm, day, successes, failures in results:
+    for arm, day, *values in results:
         if arm in weighted and day < run_date:
             weight = discount ** (latest - day).days
-            weighted[arm][0] += weight * successes
-            weighted[arm][1] += weight * failures
-    posteriors = {arm: bandit.posterior(s, f, *prior) for arm, (s, f) in weighted.items()}
+            for i, value in enumerate(values[:4]):
+                weighted[arm][i] += weight * float(value)
+    posteriors = {arm: bandit.posterior(t[0], t[1], *prior) for arm, t in weighted.items()}
+    if expected_revenue is not None:
+        pooled = [sum(t[i] for t in weighted.values()) for i in (0, 2, 3)]
+        shape = bandit.revenue_shape(*pooled)
+        posteriors = {
+            arm: bandit.profit_belief(
+                posteriors[arm], t[0], t[2], shape, expected_revenue, (costs or {}).get(arm, 0.0)
+            )
+            for arm, t in weighted.items()
+        }
     picks = bandit.assign(posteriors, len(new_patients), min_share, rng)
     rows = []
     for patient_id, (arm, samples, reserved) in zip(new_patients, picks):
         detail = {
             "reserved_by_min_share": reserved,
-            "arms": {
-                a: {"alpha": p.alpha, "beta": p.beta, "sample": samples[a]}
-                for a, p in posteriors.items()
-            },
+            "arms": {a: {**p.describe(), "sample": samples[a]} for a, p in posteriors.items()},
         }
         rows.append((patient_id, arm, json.dumps(detail)))
     return rows
@@ -54,13 +75,16 @@ def plan(arms, results, new_patients, run_date, min_share, discount, rng, prior=
 
 RESULTS_SQL = """
 WITH latest AS (
-    SELECT patient_id, success, outcome_date
+    SELECT patient_id, success, outcome_date, revenue
     FROM OUTCOMES
     WHERE experiment = %s AND success IS NOT NULL AND outcome_date < %s
     QUALIFY ROW_NUMBER() OVER (PARTITION BY patient_id
                                ORDER BY outcome_date DESC, success) = 1
 )
-SELECT a.arm, o.outcome_date, COUNT_IF(o.success), COUNT_IF(NOT o.success)
+SELECT a.arm, o.outcome_date, COUNT_IF(o.success), COUNT_IF(NOT o.success),
+       SUM(IFF(o.success, COALESCE(o.revenue, 0), 0)),
+       SUM(IFF(o.success, COALESCE(o.revenue * o.revenue, 0), 0)),
+       COUNT_IF(o.success AND (o.revenue IS NULL OR o.revenue < 0))
 FROM latest o
 JOIN ASSIGNMENTS a ON a.experiment = %s AND a.patient_id = o.patient_id
 WHERE o.outcome_date >= a.assigned_date
@@ -102,7 +126,8 @@ def run_daily(
         The new ``(patient_id, arm, detail_json)`` rows.
 
     Raises:
-        ValueError: If the experiment is unknown or has no active arms.
+        ValueError: If the experiment is unknown, has no active arms, or a profit
+            experiment has unusable revenue data.
     """
     cursor = connection.cursor()
     # DDL commits an open transaction in Snowflake, so this comes before BEGIN.
@@ -119,18 +144,30 @@ def run_daily(
             "UPDATE EXPERIMENTS SET last_run_at = CURRENT_TIMESTAMP() WHERE name = %s",
             (experiment,),
         )
-        cursor.execute("SELECT min_share, discount FROM EXPERIMENTS WHERE name = %s", (experiment,))
+        cursor.execute(
+            "SELECT min_share, discount, metric, expected_revenue FROM EXPERIMENTS WHERE name = %s",
+            (experiment,),
+        )
         policy = cursor.fetchone()
         if not policy:
             raise ValueError(f"unknown experiment: {experiment}")
         cursor.execute(
-            "SELECT arm FROM ARMS WHERE experiment = %s AND active ORDER BY arm", (experiment,)
+            "SELECT arm, cost FROM ARMS WHERE experiment = %s AND active ORDER BY arm",
+            (experiment,),
         )
-        arms = [row[0] for row in cursor.fetchall()]
+        costs = {row[0]: float(row[1] or 0) for row in cursor.fetchall()}
+        arms = list(costs)
         if not arms:
             raise ValueError(f"experiment has no active arms: {experiment}")
         cursor.execute(RESULTS_SQL, (experiment, run_date, experiment))
         results = cursor.fetchall()
+        expected_revenue = None
+        if policy[2] == "profit":
+            if not policy[3] or policy[3] <= 0:
+                raise ValueError("a profit experiment needs a positive expected_revenue")
+            if any(row[6] for row in results):
+                raise ValueError("some successes have missing or negative revenue in OUTCOMES")
+            expected_revenue = float(policy[3])
         cursor.execute(NEW_PATIENTS_SQL, (experiment, run_date))
         patients = [row[0] for row in cursor.fetchall()]
 
@@ -142,6 +179,8 @@ def run_daily(
             float(policy[0]),
             float(policy[1]),
             rng or random.Random(),
+            costs=costs,
+            expected_revenue=expected_revenue,
         )
         if rows and not dry_run:
             cursor.executemany(

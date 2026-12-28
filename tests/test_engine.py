@@ -1,8 +1,11 @@
 """Tests for the engine: posteriors, allocation and outcomes."""
 
 import random
+import sqlite3
+import tempfile
 import unittest
 from datetime import date, timedelta
+from pathlib import Path
 
 from opt_engine.service import Engine, EngineError
 
@@ -118,6 +121,74 @@ class EngineTest(unittest.TestCase):
                 )
             day += timedelta(days=1)
         self.assertGreater(sum(r["arm"] == "c" for r in rows), 80)
+
+
+class ProfitTest(unittest.TestCase):
+    """The profit metric: success rate x revenue - operating cost."""
+
+    def setUp(self):
+        self.engine = Engine(":memory:", random.Random(0))
+        self.engine.create_experiment(
+            "p", ["cheap", "dear"], metric="profit", expected_revenue=150, costs={"dear": 60}
+        )
+
+    def tearDown(self):
+        self.engine.close()
+
+    def test_picks_profit_over_success_rate(self):
+        self.engine.record("p", "cheap", 4000, 6000, "2026-01-01", revenue=800000)
+        self.engine.record("p", "dear", 5000, 5000, "2026-01-01", revenue=1000000)
+        rows = self.engine.allocate("p", [f"x{i}" for i in range(100)], "2026-01-02")
+        self.assertEqual({row["arm"] for row in rows}, {"cheap"})
+        arms = self.engine.status("p")["arms"]
+        self.assertAlmostEqual(arms["dear"]["profit_per_patient"], 40, delta=1)
+        self.engine.set_cost("p", "dear", 0)
+        later = self.engine.allocate("p", [f"y{i}" for i in range(100)], "2026-01-03")
+        self.assertEqual({row["arm"] for row in later}, {"dear"})
+
+    def test_outcome_revenue_updates_the_estimate(self):
+        row = self.engine.allocate("p", ["x"], "2026-01-01")[0]
+        self.engine.record_outcome("p", "x", True, "2026-01-02", revenue=450)
+        arm = self.engine.status("p")["arms"][row["arm"]]
+        self.assertAlmostEqual(arm["revenue_per_success"], (2 * 150 + 450) / 3)
+
+    def test_rejects_missing_or_misplaced_revenue(self):
+        self.engine.allocate("p", ["x"], "2026-01-01")
+        self.engine.create_experiment("s", ["a"])
+        for call in (
+            lambda: self.engine.record_outcome("p", "x", True),
+            lambda: self.engine.record_outcome("p", "x", False, revenue=5),
+            lambda: self.engine.record_outcome("p", "x", True, revenue=-1),
+            lambda: self.engine.record("s", "a", 1, 0, revenue=5),
+            lambda: self.engine.set_cost("s", "a", 5),
+            lambda: self.engine.create_experiment("q", ["a"], metric="profit"),
+        ):
+            with self.assertRaises(EngineError):
+                call()
+
+
+class MigrationTest(unittest.TestCase):
+    """A database from the first release still opens."""
+
+    def test_adds_missing_columns(self):
+        with tempfile.TemporaryDirectory() as folder:
+            path = str(Path(folder) / "old.db")
+            old = sqlite3.connect(path)
+            old.executescript(
+                "CREATE TABLE experiments (name TEXT PRIMARY KEY, prior_alpha REAL NOT NULL,"
+                " prior_beta REAL NOT NULL, min_share REAL NOT NULL DEFAULT 0,"
+                " discount REAL NOT NULL DEFAULT 1);"
+                "INSERT INTO experiments VALUES ('e', 1, 1, 0, 1);"
+                "CREATE TABLE arms (experiment TEXT, name TEXT, active INTEGER DEFAULT 1,"
+                " PRIMARY KEY (experiment, name));"
+                "INSERT INTO arms (experiment, name) VALUES ('e', 'a');"
+            )
+            old.commit()
+            old.close()
+            engine = Engine(path)
+            engine.record("e", "a", 1, 0, "2026-01-01")
+            self.assertEqual(engine.status("e")["metric"], "success")
+            engine.close()
 
 
 if __name__ == "__main__":

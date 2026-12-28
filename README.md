@@ -3,7 +3,7 @@
 Thompson sampling으로 환자(사용자)를 intervention(arm)에 배정하는 실험 엔진입니다.
 결과가 쌓일수록 효과가 좋은 arm에 더 많이 배정하면서, 다른 arm도 계속 시험합니다.
 
-- 지표: success / failure
+- 지표: `success`(V1, 성공률) 또는 `profit`(V2, 매출 − 운영 비용)
 - arm 수: 제한 없음
 - 실행: Python 3.9+, 표준 라이브러리만 사용 (Snowflake 배포 제외)
 
@@ -11,6 +11,7 @@ Thompson sampling으로 환자(사용자)를 intervention(arm)에 배정하는 �
 
 ```bash
 python3 -m opt_engine.demo            # 영어, 간단한 버전 (http://127.0.0.1:8200)
+python3 -m opt_engine.demo.revenue    # 영어, V2 수익 최적화 (http://127.0.0.1:8300)
 python3 -m opt_engine.demo.compare    # 한국어, A/B test 비교 버전 (http://127.0.0.1:8100)
 ```
 
@@ -29,6 +30,26 @@ python3 -m opt_engine.demo.compare    # 한국어, A/B test 비교 버전 (http:
 | --- | --- | --- |
 | `min_share` | 배정 묶음마다 arm별로 보장하는 최소 비율. 한 명씩 요청하면 확률적으로 보장 | 0 |
 | `discount` | 결과가 하루 오래될 때마다 곱하는 가중치. 환경 변화를 따라가지만, 변화가 없으면 손해가 조금 있음 | 1 (할인 없음) |
+
+## V2: 수익 최적화 (`profit`)
+
+환자 한 명당 **성공 확률 × 성공 1건의 매출 − arm의 비용**이 가장 큰 arm을 고릅니다.
+
+- 성공 확률은 V1과 같은 Beta 분포입니다.
+- 성공 1건의 매출은 Gamma 분포이고, 관찰한 매출로 갱신합니다.
+- 비용은 arm에 배정한 환자 1명마다 드는 값이며, 결과와 관계없이 듭니다.
+- `expected_revenue`는 데이터가 없을 때 쓰는 성공 1건의 예상 매출입니다. 성공 2건만큼의 가중치를 가집니다.
+
+```bash
+python3 -m opt_engine.cli create outreach phone pamphlet dietitian \
+  --metric profit --expected-revenue 150 --cost phone=15 --cost pamphlet=2 --cost dietitian=60
+python3 -m opt_engine.cli allocate outreach P001 P002
+python3 -m opt_engine.cli outcome outreach P001 success --revenue 210
+python3 -m opt_engine.cli cost outreach dietitian 45     # 다음 배정부터 적용
+```
+
+`profit` 실험에서는 성공에 매출이 꼭 필요하고, 과거 합계(`record`)에는 `--revenue`로 매출 합계를 넣습니다.
+실험의 지표는 만든 뒤에 바꿀 수 없습니다.
 
 ## CLI
 
@@ -58,15 +79,16 @@ python3 -m opt_engine.api --port 8000
 | Method | Path | Body |
 | --- | --- | --- |
 | GET | `/experiments` | |
-| POST | `/experiments` | `{"name", "arms", "prior_alpha"?, "prior_beta"?, "min_share"?, "discount"?}` |
+| POST | `/experiments` | `{"name", "arms", "prior_alpha"?, "prior_beta"?, "min_share"?, "discount"?, "metric"?, "expected_revenue"?, "costs"?}` |
 | GET | `/experiments/{name}` | |
 | PUT | `/experiments/{name}/policy` | `{"min_share"?, "discount"?}` |
-| POST | `/experiments/{name}/arms` | `{"name"}` |
+| POST | `/experiments/{name}/arms` | `{"name", "cost"?}` |
+| PUT | `/experiments/{name}/arms/{arm}` | `{"cost"}` |
 | DELETE | `/experiments/{name}/arms/{arm}` | |
-| PUT | `/experiments/{name}/observations` | `{"arm", "successes", "failures", "date"?}` |
+| PUT | `/experiments/{name}/observations` | `{"arm", "successes", "failures", "date"?, "revenue"?}` |
 | POST | `/experiments/{name}/allocations` | `{"patient_ids", "date"?}` |
 | GET | `/experiments/{name}/allocations/{patient_id}` | |
-| PUT | `/experiments/{name}/outcomes` | `{"patient_id", "success", "date"?}` |
+| PUT | `/experiments/{name}/outcomes` | `{"patient_id", "success", "date"?, "revenue"?}` |
 
 인증이 없어서 `127.0.0.1`에서만 열립니다.
 
@@ -84,10 +106,10 @@ opt_engine/
   cli.py         명령줄
   api.py         HTTP API
   batch.py       Snowflake 일일 배치
-  demo/          simple (영어), compare (A/B 비교)
+  demo/          simple (영어), revenue (V2), compare (A/B 비교)
 tests/           unit test
 deploy/          Snowflake SQL, Azure ML 설정, 노트북
-docs/v2-plan.md  V2 기획 (rate, revenue)
+docs/v2-plan.md  V2 설계와 남은 항목
 ```
 
 ## 개발

@@ -23,9 +23,9 @@ class FakeCursor:
         if self.fail_on and self.fail_on in sql:
             raise RuntimeError("boom")
         if "SELECT min_share" in sql:
-            self.answer = [(0.05, 1.0)]
-        elif "SELECT arm FROM ARMS" in sql:
-            self.answer = [("a",), ("b",)]
+            self.answer = [(0.05, 1.0, "success", None)]
+        elif "SELECT arm, cost FROM ARMS" in sql:
+            self.answer = [("a", 0), ("b", 0)]
         elif "SELECT DISTINCT q.patient_id" in sql:
             self.answer = [(p,) for p in self.patients]
         else:
@@ -67,6 +67,24 @@ class BatchTest(unittest.TestCase):
         )
         belief = json.loads(rows[0][2])["arms"]["a"]
         self.assertEqual((belief["alpha"], belief["beta"]), (5.0, 3.0))
+
+    def test_plan_profit_prefers_the_cheaper_arm(self):
+        results = [
+            ("cheap", date(2026, 1, 8), 400, 600, 80000, 16000000),
+            ("dear", date(2026, 1, 8), 500, 500, 100000, 20000000),
+        ]
+        rows = batch.plan(
+            ["cheap", "dear"],
+            results,
+            [f"p{i}" for i in range(50)],
+            DAY,
+            0.0,
+            1.0,
+            random.Random(0),
+            costs={"cheap": 5, "dear": 60},
+            expected_revenue=150,
+        )
+        self.assertEqual({arm for _, arm, _ in rows}, {"cheap"})
 
     def test_writes_and_commits(self):
         cursor = FakeCursor(["p1", "p2"])

@@ -34,6 +34,9 @@ def route(engine: Engine, method: str, parts: list, body: dict):
                 body.get("prior_beta", 1.0),
                 body.get("min_share", 0.0),
                 body.get("discount", 1.0),
+                body.get("metric", "success"),
+                body.get("expected_revenue"),
+                body.get("costs"),
             )
             return 201, {"name": body["name"]}
     if len(parts) >= 2 and parts[0] == "experiments":
@@ -44,14 +47,22 @@ def route(engine: Engine, method: str, parts: list, body: dict):
             engine.set_policy(name, body.get("min_share"), body.get("discount"))
             return 200, {"ok": True}
         if rest == ["arms"] and method == "POST":
-            engine.add_arm(name, body.get("name"))
+            engine.add_arm(name, body.get("name"), body.get("cost"))
             return 201, {"name": body["name"]}
+        if len(rest) == 2 and rest[0] == "arms" and method == "PUT":
+            engine.set_cost(name, rest[1], body.get("cost"))
+            return 200, {"ok": True}
         if len(rest) == 2 and rest[0] == "arms" and method == "DELETE":
             engine.remove_arm(name, rest[1])
             return 200, {"removed": rest[1]}
         if rest == ["observations"] and method == "PUT":
             engine.record(
-                name, body.get("arm"), body.get("successes"), body.get("failures"), body.get("date")
+                name,
+                body.get("arm"),
+                body.get("successes"),
+                body.get("failures"),
+                body.get("date"),
+                body.get("revenue"),
             )
             return 200, {"ok": True}
         if rest == ["allocations"] and method == "POST":
@@ -62,7 +73,11 @@ def route(engine: Engine, method: str, parts: list, body: dict):
             return 200, engine.assignment(name, rest[1])
         if rest == ["outcomes"] and method == "PUT":
             engine.record_outcome(
-                name, body.get("patient_id"), body.get("success"), body.get("date")
+                name,
+                body.get("patient_id"),
+                body.get("success"),
+                body.get("date"),
+                body.get("revenue"),
             )
             return 200, {"ok": True}
     return 404, {"error": "not found"}

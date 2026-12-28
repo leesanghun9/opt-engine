@@ -3,16 +3,12 @@
 Simulated patients have hidden success rates that the engine never sees.
 """
 
-import argparse
-import json
 import math
 import random
-import threading
-import webbrowser
-from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
 
 from .. import bandit
+from . import _web
 
 PAGE = Path(__file__).with_name("simple.html")
 ARMS = ["A", "B", "C"]
@@ -82,6 +78,16 @@ class Simulation:
             self.rng.shuffle(self.truth)
         self.changes.append(len(self.history))
 
+    def handle(self, action: str, body: dict) -> bool:
+        """Apply ``change`` or ``step``. Return False for any other action."""
+        if action == "change":
+            self.change_world()
+        elif action == "step":
+            self.step(body.get("days"), body.get("patients"), body.get("min_share"))
+        else:
+            return False
+        return True
+
     def view(self):
         """Return everything the page draws, as JSON-friendly data."""
         beliefs = self.beliefs()
@@ -111,85 +117,21 @@ class Simulation:
         }
 
 
-def make_server(port):
+def make_server(port: int):
     """Create the demo server without starting it.
 
     Args:
         port: Local port. 0 picks a free one.
 
     Returns:
-        The server, holding one shared simulation.
+        The server.
     """
-    state = {"sim": Simulation()}
-    lock = threading.Lock()
-
-    class Handler(BaseHTTPRequestHandler):
-        """Serve the page and the three simulation actions."""
-
-        def do_GET(self):
-            """Send the page."""
-            if self.path != "/":
-                return self.reply(404, "text/plain", "not found")
-            self.reply(200, "text/html; charset=utf-8", PAGE.read_text(encoding="utf-8"))
-
-        def do_POST(self):
-            """Apply ``/new``, ``/change`` or ``/step`` and return the view."""
-            if self.headers.get_content_type() != "application/json":
-                return self.reply(415, "text/plain", "use application/json")
-            try:
-                length = int(self.headers.get("Content-Length") or 0)
-                if not 0 < length <= 10_000:
-                    raise ValueError("bad request")
-                body = json.loads(self.rfile.read(length))
-                if not isinstance(body, dict):
-                    raise ValueError("bad request")
-                with lock:
-                    if self.path == "/new":
-                        state["sim"] = Simulation()
-                    elif self.path == "/change":
-                        state["sim"].change_world()
-                    elif self.path == "/step":
-                        state["sim"].step(
-                            body.get("days"), body.get("patients"), body.get("min_share")
-                        )
-                    else:
-                        return self.reply(404, "text/plain", "not found")
-                    result = state["sim"].view()
-                self.reply(200, "application/json", json.dumps(result))
-            except ValueError as error:
-                self.reply(400, "application/json", json.dumps({"error": str(error)}))
-
-        def reply(self, code, content_type, text):
-            """Send a complete response."""
-            data = text.encode()
-            self.send_response(code)
-            self.send_header("Content-Type", content_type)
-            self.send_header("Content-Length", str(len(data)))
-            self.end_headers()
-            self.wfile.write(data)
-
-        def log_message(self, *args):
-            """Keep the terminal quiet."""
-            pass
-
-    return ThreadingHTTPServer(("127.0.0.1", port), Handler)
+    return _web.make_server(PAGE, Simulation, port)
 
 
 def main():
     """Start the demo and open it in the browser."""
-    parser = argparse.ArgumentParser()
-    parser.add_argument("--port", type=int, default=8200)
-    parser.add_argument("--no-browser", action="store_true")
-    args = parser.parse_args()
-    server = make_server(args.port)
-    url = f"http://127.0.0.1:{args.port}"
-    print(f"demo running at {url} (Ctrl+C to stop)")
-    if not args.no_browser:
-        webbrowser.open(url)
-    try:
-        server.serve_forever()
-    except KeyboardInterrupt:
-        server.server_close()
+    _web.serve(make_server, 8200)
 
 
 if __name__ == "__main__":

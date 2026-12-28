@@ -8,6 +8,18 @@ import sys
 from .service import Engine, EngineError
 
 
+def _parse_costs(items: list[str]) -> dict[str, float]:
+    """Turn ``ARM=AMOUNT`` strings into a mapping, or raise EngineError."""
+    costs = {}
+    for item in items:
+        arm, _, amount = item.rpartition("=")
+        try:
+            costs[arm] = float(amount)
+        except ValueError as error:
+            raise EngineError(f"--cost must look like ARM=AMOUNT: {item}") from error
+    return costs
+
+
 def main(argv=None) -> int:
     """Run one command.
 
@@ -29,6 +41,15 @@ def main(argv=None) -> int:
     create.add_argument("--min-share", type=float, default=0.0, help="e.g. 0.05")
     create.add_argument("--discount", type=float, default=1.0, help="e.g. 0.97")
 
+    create.add_argument("--metric", choices=["success", "profit"], default="success")
+    create.add_argument("--expected-revenue", type=float, help="prior guess per success")
+    create.add_argument("--cost", action="append", default=[], help="ARM=AMOUNT, repeatable")
+
+    cost = sub.add_parser("cost", help="change an arm's operating cost")
+    cost.add_argument("experiment")
+    cost.add_argument("arm")
+    cost.add_argument("amount", type=float)
+
     policy = sub.add_parser("policy", help="change the floor or forgetting rate")
     policy.add_argument("experiment")
     policy.add_argument("--min-share", type=float)
@@ -38,6 +59,8 @@ def main(argv=None) -> int:
         p = sub.add_parser(command, help=text)
         p.add_argument("experiment")
         p.add_argument("arm")
+        if command == "add-arm":
+            p.add_argument("--cost", type=float)
 
     record = sub.add_parser("record", help="set one day's results for an arm")
     record.add_argument("experiment")
@@ -45,6 +68,7 @@ def main(argv=None) -> int:
     record.add_argument("successes", type=int)
     record.add_argument("failures", type=int)
     record.add_argument("--date", help="YYYY-MM-DD (default: today)")
+    record.add_argument("--revenue", type=float, help="total revenue of the successes")
 
     allocate = sub.add_parser("allocate", help="assign today's patients to arms")
     allocate.add_argument("experiment")
@@ -57,6 +81,7 @@ def main(argv=None) -> int:
     outcome.add_argument("patient_id")
     outcome.add_argument("result", choices=["success", "failure"])
     outcome.add_argument("--date", help="YYYY-MM-DD (default: today)")
+    outcome.add_argument("--revenue", type=float, help="revenue from this patient")
 
     status = sub.add_parser("status", help="show posteriors")
     status.add_argument("experiment")
@@ -73,15 +98,27 @@ def main(argv=None) -> int:
                 args.prior_beta,
                 args.min_share,
                 args.discount,
+                args.metric,
+                args.expected_revenue,
+                _parse_costs(args.cost),
             )
+        elif args.command == "cost":
+            engine.set_cost(args.experiment, args.arm, args.amount)
         elif args.command == "policy":
             engine.set_policy(args.experiment, args.min_share, args.discount)
         elif args.command == "add-arm":
-            engine.add_arm(args.experiment, args.arm)
+            engine.add_arm(args.experiment, args.arm, args.cost)
         elif args.command == "remove-arm":
             engine.remove_arm(args.experiment, args.arm)
         elif args.command == "record":
-            engine.record(args.experiment, args.arm, args.successes, args.failures, args.date)
+            engine.record(
+                args.experiment,
+                args.arm,
+                args.successes,
+                args.failures,
+                args.date,
+                args.revenue,
+            )
         elif args.command == "status":
             print(json.dumps(engine.status(args.experiment), indent=2, ensure_ascii=False))
         elif args.command == "allocate":
@@ -100,7 +137,11 @@ def main(argv=None) -> int:
                     )
         elif args.command == "outcome":
             engine.record_outcome(
-                args.experiment, args.patient_id, args.result == "success", args.date
+                args.experiment,
+                args.patient_id,
+                args.result == "success",
+                args.date,
+                args.revenue,
             )
     except EngineError as error:
         print(f"error: {error}", file=sys.stderr)

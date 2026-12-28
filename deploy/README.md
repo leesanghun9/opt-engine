@@ -39,3 +39,9 @@ az ml schedule create --file deploy/schedule.yml     # 매일 실행 등록
 - **환자 ID**: 가명 ID를 쓰고, 의료정보 처리 요건을 보안 담당자에게 확인합니다.
 - job 로그에는 환자 ID를 남기지 않고 인원수만 남깁니다.
 - **arm 중단**: `ARMS.active`를 끄면 새 배정이 멈춥니다. 그 arm에 이미 배정된 환자는 `TODAY_ACTIONS`에서 빠지므로 후속 조치를 따로 정해야 합니다.
+
+## V2: 수익 최적화 (`profit`)
+
+`EXPERIMENTS.metric`을 `profit`으로, `expected_revenue`를 성공 1건의 예상 매출로 두고, `ARMS.cost`에 환자당 비용을 넣습니다.
+`OUTCOMES` view는 성공마다 `revenue`를 내야 합니다. 비어 있거나 음수인 성공이 있으면 job이 아무것도 쓰지 않고 실패합니다.
+이미 만든 테이블은 `snowflake_setup.sql`의 `ALTER TABLE` 문으로 컬럼을 추가합니다.
