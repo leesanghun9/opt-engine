@@ -1,0 +1,7 @@
+$schema: https://azuremlschemas.azureedge.net/latest/schedule.schema.json
+name: opt-engine-daily
+trigger:
+  type: cron
+  expression: "0 6 * * *"
+  time_zone: "Korea Standard Time"
+create_job: ./pipeline.yml

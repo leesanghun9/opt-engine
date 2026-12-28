@@ -1,0 +1,8 @@
+.git/
+__pycache__/
+*.db
+*.csv
+*.txt
+*.pem
+*.p8
+.ruff_cache/

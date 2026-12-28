@@ -1,0 +1,21 @@
+$schema: https://azuremlschemas.azureedge.net/latest/pipelineJob.schema.json
+type: pipeline
+display_name: opt-engine-daily
+jobs:
+  allocate:
+    type: command
+    code: ..
+    command: python -m opt_engine.batch --experiment adherence --timezone Asia/Seoul
+    compute: azureml:opt-cluster
+    environment:
+      image: mcr.microsoft.com/azureml/openmpi4.1.0-ubuntu22.04:latest
+      conda_file: conda.yml
+    identity:
+      type: managed
+    environment_variables:
+      KEY_VAULT_URL: https://<your-vault>.vault.azure.net
+      SNOWFLAKE_ACCOUNT: <org-account>
+      SNOWFLAKE_USER: <service-user>
+      SNOWFLAKE_ROLE: <role>
+      SNOWFLAKE_WAREHOUSE: <warehouse>
+      SNOWFLAKE_DATABASE: MY_DB

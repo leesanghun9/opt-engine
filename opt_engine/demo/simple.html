@@ -1,0 +1,148 @@
+<!DOCTYPE html>
+<html lang="en"><head><meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Which intervention works best?</title>
+<style>
+:root{color-scheme:light;--page:#f9f9f9;--card:#fff;--ink:#191919;--ink2:#666;--line:#ddd;--a0:#257de0;--a1:#f47230;--a2:#00b894}
+@media (prefers-color-scheme:dark){:root{color-scheme:dark;--page:#0b0b0b;--card:#191919;--ink:#efefef;--ink2:#9c9c9c;--line:#383838;--a0:#338ced;--a1:#e76624;--a2:#00a888}}
+body{margin:0;background:var(--page);color:var(--ink);font:15px/1.5 system-ui,sans-serif}
+main{max-width:860px;margin:0 auto;padding:20px}
+h1{margin:0;font-size:24px}h2{font-size:15px;margin:0 0 8px}.note{color:var(--ink2);font-size:13px}
+.bar{display:flex;flex-wrap:wrap;gap:10px;align-items:center;margin:14px 0}
+button,select,input{font:inherit;color:inherit;background:var(--card);border:1px solid var(--line);border-radius:8px;padding:7px 12px}
+button{cursor:pointer}#next{background:var(--ink);color:var(--card)}
+.cards{display:grid;grid-template-columns:repeat(3,1fr);gap:12px}
+.card{background:var(--card);border:1px solid var(--line);border-radius:12px;padding:14px;margin-bottom:12px}
+.cards input{width:100%;box-sizing:border-box;border:0;border-bottom:3px solid;border-radius:0;padding:2px 0;font-weight:600}
+.big{font-size:32px;font-weight:700}
+svg{display:block;width:100%;height:220px}svg text{fill:var(--ink2);font-size:11px}
+@media (max-width:640px){.cards{grid-template-columns:1fr}}
+</style></head><body><main>
+<h1>Which intervention works best?</h1>
+<p class="note">Simulated patients. Nobody knows the real success rates: the engine learns them from results.</p>
+<div class="bar">
+  <button id="next">Next day</button>
+  <button id="week">+7 days</button>
+  <button id="play">&#9654; Play</button>
+  <label>Minimum share per arm <select id="floor"><option value="0">0%</option><option value="0.05" selected>5%</option><option value="0.1">10%</option><option value="0.2">20%</option></select></label>
+  <label>Patients per day <input id="patients" type="number" min="1" max="500" value="50" style="width:70px"></label>
+  <b id="day"></b>
+</div>
+<div class="cards" id="cards"></div>
+<div class="card"><h2>Who got what, each day</h2><div id="history"></div></div>
+<div class="card"><h2>Total patients per intervention, over time</h2><div class="note" id="totals"></div><div id="cumulative"></div></div>
+<div class="card"><h2>What the engine believes</h2><div id="curves"></div>
+  <div class="note">A narrow peak means the engine is more certain.</div></div>
+<div class="bar">
+  <button id="reveal">Reveal the hidden truth</button>
+  <button id="change">Change the world (e.g. new season)</button>
+  <button id="new">Start over</button>
+</div>
+<p class="note">Each patient: draw one number from each curve, and give the intervention with the highest draw.
+Older results count a little less each day, so the engine can follow changes. Results are assumed to be known the next day.</p>
+<p id="error" role="alert"></p>
+</main><script>
+const $ = id => document.getElementById(id);
+const names = ['Phone call', 'Reminder pamphlet', 'Dietitian counseling'];
+let data, shown = false, timer = null, busy = false;
+$('cards').innerHTML = names.map((n, i) => `<div class="card"><input aria-label="name of arm ${i+1}" style="border-color:var(--a${i})"><div id="stat${i}"></div></div>`).join('');
+document.querySelectorAll('.cards input').forEach((e, i) => e.value = names[i]);
+
+async function send(action, days = 0) {
+  if (busy) return;
+  busy = true;
+  try {
+    const res = await fetch('/' + action, {method: 'POST', headers: {'Content-Type': 'application/json'},
+      body: JSON.stringify({days, patients: Number($('patients').value), min_share: Number($('floor').value)})});
+    const json = await res.json();
+    if (!res.ok) throw new Error(json.error);
+    data = json; $('error').textContent = ''; render();
+  } catch (e) { stop(); $('error').textContent = 'Error: ' + e.message; }
+  finally { busy = false; }
+}
+
+// Shared axes, drawn at the real pixel width so the text is not stretched.
+const L = 58, R = 14, T = 8, B = 42, H = 220;
+function axes(el, xmax, ymax, xticks, yticks, xfmt, yfmt, xlabel, ylabel) {
+  const W = el.clientWidth || 800;
+  const x = v => L + (W - L - R) * v / xmax, y = v => H - B - (H - T - B) * v / ymax;
+  let g = '';
+  yticks.forEach(v => g += `<line x1="${L}" x2="${W - R}" y1="${y(v)}" y2="${y(v)}" stroke="var(--line)"/><text x="${L - 7}" y="${y(v) + 4}" text-anchor="end">${yfmt(v)}</text>`);
+  xticks.forEach(v => g += `<line x1="${x(v)}" x2="${x(v)}" y1="${H - B}" y2="${H - B + 5}" stroke="var(--ink2)"/><text x="${x(v)}" y="${H - B + 17}" text-anchor="middle">${xfmt(v)}</text>`);
+  g += `<line x1="${L}" x2="${W - R}" y1="${H - B}" y2="${H - B}" stroke="var(--ink2)"/>`;
+  g += `<text x="${(L + W - R) / 2}" y="${H - 6}" text-anchor="middle">${xlabel}</text>`;
+  g += `<text transform="translate(12 ${(T + H - B) / 2}) rotate(-90)" text-anchor="middle">${ylabel}</text>`;
+  return {x, y, g, show: body => el.innerHTML = `<svg viewBox="0 0 ${W} ${H}">${g}${body}</svg>`};
+}
+
+// Round tick values from 0 that cover max.
+function ticks(max, count = 5) {
+  const raw = max / count, unit = 10 ** Math.floor(Math.log10(raw));
+  const step = Math.max(1, [1, 2, 5, 10].find(m => m * unit >= raw) * unit);
+  return Array.from({length: Math.ceil(max / step) + 1}, (_, i) => i * step);
+}
+
+function render() {
+  $('day').textContent = 'Day ' + data.day;
+  $('floor').value = String(data.min_share);
+  data.seen.forEach(([s, f], i) => {
+    const today = data.day ? data.history[data.day - 1][i] : 0;
+    $('stat' + i).innerHTML = `<div class="big">${Math.round(data.chance[i] * 100)}%</div><div class="note">chance it is the best</div>
+      <p>${s} success &middot; ${f} failure<br><span class="note">observed rate ${s + f ? Math.round(100 * s / (s + f)) + '%' : '-'} &middot; ${today} patients today</span>
+      ${shown ? `<br><b>Hidden truth: ${Math.round(data.truth[i] * 100)}%</b>` : ''}</p>`;
+  });
+  const n = Math.max(30, data.day), days = ticks(n, 6).filter(v => v <= n);
+  const dayAxis = (el, ymax, yticks, yfmt, ylabel) => axes(el, n, ymax, days, yticks, v => v, yfmt, 'Day', ylabel);
+  const marks = f => data.changes.map(d => `<line x1="${f.x(d)}" x2="${f.x(d)}" y1="${T}" y2="${H - B}" stroke="var(--ink)" stroke-width="3"><title>World changed</title></line>`).join('');
+
+  const share = dayAxis($('history'), 100, [0, 25, 50, 75, 100], v => v + '%', 'Share of patients');
+  let bars = '';
+  data.history.forEach((counts, d) => {
+    const total = counts.reduce((a, b) => a + b); let done = 0;
+    counts.forEach((c, i) => {
+      const top = share.y(100 * (done + c) / total), bottom = share.y(100 * done / total); done += c;
+      bars += `<rect x="${share.x(d)}" y="${top}" width="${Math.max(1, share.x(d + 1) - share.x(d) - 1)}" height="${bottom - top}" fill="var(--a${i})"><title>Day ${d+1}: ${c} patients</title></rect>`;
+    });
+  });
+  share.show(bars + marks(share));
+
+  const sums = [0, 0, 0], lines = [[[0, 0]], [[0, 0]], [[0, 0]]];
+  data.history.forEach((counts, d) => counts.forEach((c, i) => { sums[i] += c; lines[i].push([d + 1, sums[i]]); }));
+  const counts = ticks(Math.max(10, ...sums));
+  const total = dayAxis($('cumulative'), counts[counts.length - 1], counts, v => v.toLocaleString(), 'Total patients');
+  total.show(marks(total) + lines.map((points, i) =>
+    `<polyline fill="none" stroke="var(--a${i})" stroke-width="2" points="${points.map(([d, v]) => `${total.x(d)},${total.y(v)}`).join(' ')}"/>`).join(''));
+  const boxes = document.querySelectorAll('.cards input');
+  $('totals').replaceChildren(...sums.map((v, i) => {
+    const item = document.createElement('span'), key = document.createElement('b');
+    key.textContent = '\u25A0 '; key.style.color = `var(--a${i})`;
+    item.style.marginRight = '16px';
+    item.append(key, `${boxes[i].value}: ${v.toLocaleString()}`);
+    return item;
+  }));
+  const peak = Math.max(...data.curves.flat()) * 1.05;
+  const heights = ticks(peak, 4).filter(v => v <= peak);
+  const belief = axes($('curves'), 100, peak, [0, 10, 20, 30, 40, 50, 60, 70, 80, 90, 100], heights,
+    v => v + '%', v => v, 'Success rate', 'Probability density');
+  belief.show(data.curves.map((c, i) =>
+    `<polyline fill="none" stroke="var(--a${i})" stroke-width="2" points="${c.map((v, x) => `${belief.x((x + 1) / 2)},${belief.y(v)}`).join(' ')}"/>`).join(''));
+  $('reveal').textContent = shown ? 'Hide the truth' : 'Reveal the hidden truth';
+  if (data.day >= 365) stop();
+}
+
+function stop() { clearInterval(timer); timer = null; $('play').innerHTML = '&#9654; Play'; }
+$('next').onclick = () => send('step', 1);
+$('week').onclick = () => send('step', 7);
+$('play').onclick = () => {
+  if (timer) return stop();
+  $('play').textContent = 'Pause';
+  timer = setInterval(() => send('step', 1), 350);
+};
+$('floor').onchange = () => send('step', 0);
+$('change').onclick = () => send('change');
+$('new').onclick = () => { stop(); shown = false; send('new'); };
+$('reveal').onclick = () => { shown = !shown; render(); };
+document.querySelectorAll('.cards input').forEach(e => e.oninput = () => data && render());
+addEventListener('resize', () => data && render());
+send('step', Number((location.hash.match(/day=(\d+)/) || [])[1] || 0));
+</script></body></html>
