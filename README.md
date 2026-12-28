@@ -15,6 +15,7 @@ python3 -m opt_engine.demo.revenue    # 영어, V2 수익 최적화 (http://127.
 python3 -m opt_engine.demo.compare    # 한국어, A/B test 비교 버전 (http://127.0.0.1:8100)
 ```
 
+`demo`(V1)와 `demo.revenue`(V2)는 같은 영어 대시보드를 씁니다.
 데모는 가상의 환자를 쓰며 환자 DB를 읽거나 쓰지 않습니다.
 
 ## 동작 방식

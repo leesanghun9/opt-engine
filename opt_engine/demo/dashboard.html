@@ -1,0 +1,209 @@
+<!DOCTYPE html>
+<html lang="en"><head><meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Which intervention works best?</title>
+<style>
+:root{color-scheme:light;--page:#f9f9f9;--card:#fff;--ink:#191919;--ink2:#666;--line:#ddd;--a0:#257de0;--a1:#f47230;--a2:#00b894}
+@media (prefers-color-scheme:dark){:root{color-scheme:dark;--page:#0b0b0b;--card:#191919;--ink:#efefef;--ink2:#9c9c9c;--line:#383838;--a0:#338ced;--a1:#e76624;--a2:#00a888}}
+*{box-sizing:border-box}
+body{margin:0;background:var(--page);color:var(--ink);font:13px/1.35 system-ui,sans-serif}
+/* One screen: header, numbers, then charts that take the remaining height. */
+main{height:100vh;min-height:620px;display:grid;grid-template-rows:auto auto minmax(0,1fr);gap:8px;padding:10px}
+h1{margin:0;font-size:17px}h2{font-size:13px;margin:0}.note{color:var(--ink2);font-size:12px}
+.bar{display:flex;flex-wrap:wrap;gap:6px 10px;align-items:center}.push{margin-left:auto}
+button,input,select{font:inherit;color:inherit;background:var(--card);border:1px solid var(--line);border-radius:7px;padding:5px 10px}
+button{cursor:pointer}#next{background:var(--ink);color:var(--card)}
+.card{background:var(--card);border:1px solid var(--line);border-radius:10px;padding:8px 10px;min-width:0}
+.top{display:grid;grid-auto-flow:column;grid-auto-columns:minmax(0,1fr);gap:8px}
+#cards{display:contents}
+.name{width:100%;border:0;border-bottom:3px solid;border-radius:0;padding:0 0 1px;font-weight:600}
+.cost-row{display:flex;justify-content:space-between;align-items:center;margin:4px 0}
+.cost{width:72px;padding:1px 6px}
+.card p{margin:2px 0 0}
+.big{font-size:22px;font-weight:700;line-height:1.15}
+.charts{display:grid;grid-template-columns:repeat(2,minmax(0,1fr));grid-template-rows:repeat(2,minmax(0,1fr));gap:8px;min-height:0}
+.charts .card{display:flex;flex-direction:column;min-height:0}
+.plot{flex:1;min-height:0;position:relative}
+.plot svg{position:absolute;inset:0;width:100%;height:100%;display:block}
+svg text{fill:var(--ink2);font-size:11px}
+#legend span{margin-right:12px}
+summary{cursor:pointer;color:var(--ink2)}details{position:relative}
+details p{position:absolute;right:0;z-index:2;width:420px;margin:6px 0;padding:10px;background:var(--card);border:1px solid var(--line);border-radius:10px;box-shadow:0 6px 20px rgba(0,0,0,.25)}
+#error{color:#dc3c3d;margin:0}
+/* V1 has three charts, so the last one takes the whole bottom row. */
+body:not(.profit) .only-profit{display:none}
+body:not(.profit) #belief_card{grid-column:1/-1}
+@media (max-width:900px){main{height:auto;display:block}.top,.charts{grid-template-columns:1fr;grid-auto-flow:row;grid-template-rows:none;margin-top:8px}.plot{height:220px;flex:none}}
+</style></head><body><main>
+<header class="bar">
+  <h1 id="title">Which intervention works best?</h1>
+  <button id="next">Next day</button>
+  <button id="week">+7 days</button>
+  <button id="play">&#9654; Play</button>
+  <label>Minimum share <select id="floor"><option value="0">0%</option><option value="0.05" selected>5%</option><option value="0.1">10%</option><option value="0.2">20%</option></select></label>
+  <label>Patients per day <input id="patients" type="number" min="1" max="500" value="50" style="width:64px"></label>
+  <b id="day"></b>
+  <span id="legend" class="push note"></span>
+  <button id="reveal">Reveal the hidden truth</button>
+  <button id="change">Change the world</button>
+  <button id="new">Start over</button>
+  <details><summary>How it works</summary><p id="how"></p></details>
+  <p id="error" role="alert"></p>
+</header>
+<section class="top">
+  <div id="cards"></div>
+  <div class="card only-profit">
+    <div class="note">Total profit &mdash; V2 (profit)</div><div class="big" id="p2"></div>
+    <div class="note" style="margin-top:6px">Total profit &mdash; V1 (success rate only)</div><div class="big" id="p1"></div>
+    <div class="note" id="gap"></div>
+  </div>
+</section>
+<section class="charts">
+  <div class="card"><h2>Who got what, each day</h2><div class="plot" id="history"></div></div>
+  <div class="card"><h2>Total patients per intervention, over time</h2><div class="plot" id="cumulative"></div></div>
+  <div class="card" id="belief_card"><h2 id="belief_title">What the engine believes</h2><div class="plot" id="curves"></div></div>
+  <div class="card only-profit"><h2>Total profit <span class="note">solid V2 &middot; dashed V1</span></h2><div class="plot" id="profit"></div></div>
+</section>
+</main><script>
+const $ = id => document.getElementById(id);
+const names = ['Phone call', 'Reminder pamphlet', 'Dietitian counseling'];
+let data, shown = false, timer = null, busy = false;
+const money = v => (v < 0 ? '-$' : '$') + Math.abs(Math.round(v)).toLocaleString('en-US');
+const percent = v => Math.round(v * 100) + '%';
+
+$('cards').innerHTML = names.map((n, i) => `<div class="card"><input class="name" aria-label="name of arm ${i+1}" style="border-color:var(--a${i})">
+  <label class="cost-row only-profit">Cost per patient ($)<input class="cost" type="number" min="0" max="1000"></label><div id="stat${i}"></div></div>`).join('');
+document.querySelectorAll('.name').forEach((e, i) => { e.value = names[i]; e.oninput = () => data && render(); });
+
+async function send(action, days = 0) {
+  if (busy) return;
+  busy = true;
+  try {
+    const costs = [...document.querySelectorAll('.cost')].map(e => e.value === '' ? null : Number(e.value));
+    const body = {days, patients: Number($('patients').value), min_share: Number($('floor').value)};
+    if (data && data.metric === 'profit' && action !== 'new') body.costs = costs;
+    const res = await fetch('/' + action, {method: 'POST', headers: {'Content-Type': 'application/json'}, body: JSON.stringify(body)});
+    const json = await res.json();
+    if (!res.ok) throw new Error(json.error);
+    const first = !data || action === 'new';
+    data = json; $('error').textContent = '';
+    if (first) setup();
+    render();
+  } catch (e) { stop(); $('error').textContent = 'Error: ' + e.message; }
+  finally { busy = false; }
+}
+
+// Things that depend on which engine is serving the page.
+function setup() {
+  const profit = data.metric === 'profit';
+  document.body.classList.toggle('profit', profit);
+  document.title = $('title').textContent = profit ? 'Which intervention earns the most?' : 'Which intervention works best?';
+  $('belief_title').textContent = profit ? 'What V2 believes: profit per patient' : 'What the engine believes';
+  $('floor').value = String(data.min_share);
+  if (profit) document.querySelectorAll('.cost').forEach((e, i) => e.value = data.costs[i]);
+  $('how').textContent = (profit
+    ? 'For each patient, V2 draws a success rate and a revenue per success for every intervention, computes rate × revenue − cost, and picks the highest. V1 looks at success rate only; both see the same patients. This demo world is set up so that the most successful intervention is not the most profitable.'
+    : 'For each patient, the engine draws one number from each curve and picks the intervention with the highest draw.')
+    + ' Simulated patients: nobody knows the real values. Older results count a little less each day, so the engine can follow changes. Results are assumed to be known the next day.';
+}
+
+// Shared axes, drawn at the real pixel size so the text is not stretched.
+const R = 14, T = 8, B = 34;
+function axes(el, xmin, xmax, ymin, ymax, xticks, yticks, xfmt, yfmt, xlabel, ylabel, L = 58) {
+  const W = el.clientWidth || 600, H = el.clientHeight || 200;
+  const x = v => L + (W - L - R) * (v - xmin) / (xmax - xmin), y = v => H - B - (H - T - B) * (v - ymin) / (ymax - ymin);
+  let g = '';
+  yticks.forEach(v => g += `<line x1="${L}" x2="${W - R}" y1="${y(v)}" y2="${y(v)}" stroke="var(--line)"/><text x="${L - 7}" y="${y(v) + 4}" text-anchor="end">${yfmt(v)}</text>`);
+  xticks.forEach(v => g += `<line x1="${x(v)}" x2="${x(v)}" y1="${H - B}" y2="${H - B + 5}" stroke="var(--ink2)"/><text x="${x(v)}" y="${H - B + 17}" text-anchor="middle">${xfmt(v)}</text>`);
+  g += `<line x1="${L}" x2="${W - R}" y1="${H - B}" y2="${H - B}" stroke="var(--ink2)"/>`;
+  g += `<text x="${(L + W - R) / 2}" y="${H - 3}" text-anchor="middle">${xlabel}</text>`;
+  g += `<text transform="translate(12 ${(T + H - B) / 2}) rotate(-90)" text-anchor="middle">${ylabel}</text>`;
+  const marks = () => data.changes.map(d => `<line x1="${x(d)}" x2="${x(d)}" y1="${T}" y2="${H - B}" stroke="var(--ink)" stroke-width="3"><title>World changed</title></line>`).join('');
+  return {x, y, marks, show: body => el.innerHTML = `<svg viewBox="0 0 ${W} ${H}">${g}${body}</svg>`};
+}
+
+// Round tick values covering min to max.
+function ticks(min, max, count = 5) {
+  const raw = (max - min) / count, unit = 10 ** Math.floor(Math.log10(raw));
+  const step = [1, 2, 5, 10].find(m => m * unit >= raw) * unit;
+  const first = Math.floor(min / step), last = Math.ceil(max / step);
+  return Array.from({length: last - first + 1}, (_, i) => (first + i) * step);
+}
+
+const line = (f, points, stroke, extra = '') => `<polyline fill="none" stroke="${stroke}" stroke-width="2" ${extra} points="${points.map(([a, b]) => `${f.x(a)},${f.y(b)}`).join(' ')}"/>`;
+
+function render() {
+  const profit = data.metric === 'profit';
+  $('day').textContent = 'Day ' + data.day;
+  $('legend').replaceChildren(...[...document.querySelectorAll('.name')].map((box, i) => {
+    const item = document.createElement('span'), key = document.createElement('b');
+    key.textContent = '\u25A0 '; key.style.color = `var(--a${i})`;
+    item.append(key, box.value);
+    return item;
+  }));
+  const sums = [0, 0, 0], totals = [[[0, 0]], [[0, 0]], [[0, 0]]];
+  data.history.forEach((counts, d) => counts.forEach((c, i) => { sums[i] += c; totals[i].push([d + 1, sums[i]]); }));
+
+  data.arms.forEach((a, i) => {
+    const seen = a.successes + a.failures, today = data.day ? data.history[data.day - 1][i] : 0;
+    const rate = seen ? percent(a.successes / seen) : '-';
+    const head = `<span class="big">${percent(a.chance)}</span> <span class="note">chance ${profit ? 'most profitable' : 'it is the best'}</span>`;
+    const body = profit
+      ? `<p><b>${money(a.profit_per_patient)}</b> est. profit per patient</p><p class="note">success ${rate} &middot; ${money(a.revenue_per_success)} per success &middot; ${today} today</p>`
+      : `<p>${a.successes.toLocaleString()} success &middot; ${a.failures.toLocaleString()} failure</p><p class="note">observed rate ${rate} &middot; ${today} patients today &middot; ${sums[i].toLocaleString()} total</p>`;
+    const truth = !shown ? '' : `<p><b>Truth: ${percent(a.true_rate)} success${profit ? `, ${money(a.true_profit)} profit` : ''}</b></p>`;
+    $('stat' + i).innerHTML = head + body + truth;
+  });
+
+  const n = Math.max(30, data.day), days = ticks(0, n, 6).filter(v => v <= n);
+
+  const share = axes($('history'), 0, n, 0, 100, days, [0, 25, 50, 75, 100], v => v, v => v + '%', 'Day', 'Share of patients');
+  let bars = '';
+  data.history.forEach((counts, d) => {
+    const total = counts.reduce((a, b) => a + b); let done = 0;
+    counts.forEach((c, i) => {
+      const top = share.y(100 * (done + c) / total), bottom = share.y(100 * done / total); done += c;
+      bars += `<rect x="${share.x(d)}" y="${top}" width="${Math.max(1, share.x(d + 1) - share.x(d) - 1)}" height="${bottom - top}" fill="var(--a${i})"><title>Day ${d+1}: ${c} patients</title></rect>`;
+    });
+  });
+  share.show(bars + share.marks());
+
+  const counts = ticks(0, Math.max(10, ...sums));
+  const total = axes($('cumulative'), 0, n, 0, counts.at(-1), days, counts, v => v, v => v.toLocaleString(), 'Day', 'Total patients');
+  total.show(total.marks() + totals.map((points, i) => line(total, points, `var(--a${i})`)).join(''));
+
+  const c = data.curves, low = c.x[0], high = c.x.at(-1), peak = Math.max(...c.density.flat()) * 1.05 || 1;
+  const xticks = ticks(low, high, 8).filter(v => v >= low && v <= high);
+  const belief = axes($('curves'), low, high, 0, peak, xticks, [0], profit ? money : percent, v => v,
+    profit ? 'Profit per patient' : 'Success rate', 'Probability density');
+  belief.show(c.density.map((curve, i) => line(belief, curve.map((v, k) => [c.x[k], v]), `var(--a${i})`)).join(''));
+
+  if (profit) {
+    const v2 = data.profit.v2, v1 = data.profit.v1;
+    $('p2').textContent = money(v2[data.day]); $('p1').textContent = money(v1[data.day]);
+    $('gap').textContent = data.day ? `V2 minus V1: ${money(v2[data.day] - v1[data.day])}` : '';
+    const yt = ticks(Math.min(0, ...v2, ...v1), Math.max(1000, ...v2, ...v1));
+    const f = axes($('profit'), 0, n, yt[0], yt.at(-1), days, yt, v => v, money, 'Day', 'Total profit', 76);
+    const path = values => values.map((v, d) => [d, v]);
+    f.show(f.marks() + line(f, path(v2), 'var(--ink)') + line(f, path(v1), 'var(--ink)', 'stroke-dasharray="6 5"'));
+  }
+  $('reveal').textContent = shown ? 'Hide the truth' : 'Reveal the hidden truth';
+  if (data.day >= 365) stop();
+}
+
+function stop() { clearInterval(timer); timer = null; $('play').innerHTML = '&#9654; Play'; }
+$('next').onclick = () => send('step', 1);
+$('week').onclick = () => send('step', 7);
+$('play').onclick = () => {
+  if (timer) return stop();
+  $('play').textContent = 'Pause';
+  timer = setInterval(() => send('step', 1), 400);
+};
+$('floor').onchange = () => send('step', 0);
+document.querySelectorAll('.cost').forEach(e => e.onchange = () => send('step', 0));
+$('change').onclick = () => send('change');
+$('new').onclick = () => { stop(); shown = false; send('new'); };
+$('reveal').onclick = () => { shown = !shown; render(); };
+addEventListener('resize', () => data && render());
+send('step', Number((location.hash.match(/day=(\d+)/) || [])[1] || 0));
+</script></body></html>

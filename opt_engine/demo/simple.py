@@ -10,7 +10,7 @@ from pathlib import Path
 from .. import bandit
 from . import _web
 
-PAGE = Path(__file__).with_name("simple.html")
+PAGE = Path(__file__).with_name("dashboard.html")
 ARMS = ["A", "B", "C"]
 FORGET = 0.97  # each day, older results count this much
 MAX_DAYS = 365
@@ -105,12 +105,15 @@ class Simulation:
                     for x in range(1, 200)
                 ]
             )
+        arms = [
+            {"chance": chance[name], "successes": s, "failures": f, "true_rate": rate}
+            for name, (s, f), rate in zip(ARMS, self.seen, self.truth)
+        ]
         return {
+            "metric": "success",
             "day": len(self.history),
-            "seen": self.seen,
-            "truth": self.truth,
-            "chance": [chance[a] for a in ARMS],
-            "curves": curves,
+            "arms": arms,
+            "curves": {"x": [x / 200 for x in range(1, 200)], "density": curves},
             "history": self.history,
             "changes": self.changes,
             "min_share": self.min_share,
