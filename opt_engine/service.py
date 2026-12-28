@@ -394,7 +394,7 @@ class Engine:
             patient_id: Patient id.
 
         Returns:
-            The arm, date, draws, outcome and whether the arm is still active.
+            The arm, date, draws, outcome, revenue and whether the arm is still active.
 
         Raises:
             NotFound: If the patient has no assignment.
@@ -465,7 +465,8 @@ class Engine:
 
         Returns:
             Settings, and for each active arm its counts, posterior, probability of
-            being best and expected share of patients.
+            being best and expected share of patients. A ``profit`` experiment also
+            gives each arm's cost, revenue and expected profit per patient.
         """
         tomorrow = (date.today() + timedelta(days=1)).isoformat()
         arms = self._posteriors(experiment, before=tomorrow)

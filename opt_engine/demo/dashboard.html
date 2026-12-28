@@ -202,7 +202,14 @@ $('play').onclick = () => {
 $('floor').onchange = () => send('step', 0);
 document.querySelectorAll('.cost').forEach(e => e.onchange = () => send('step', 0));
 $('change').onclick = () => send('change');
-$('new').onclick = () => { stop(); shown = false; send('new'); };
+// Start over with a new world, keeping the costs and minimum share on screen.
+$('new').onclick = async () => {
+  stop(); shown = false;
+  const kept = [...document.querySelectorAll('.cost'), $('floor')].map(e => [e, e.value]);
+  await send('new');
+  kept.forEach(([e, value]) => e.value = value);
+  await send('step', 0);
+};
 $('reveal').onclick = () => { shown = !shown; render(); };
 addEventListener('resize', () => data && render());
 send('step', Number((location.hash.match(/day=(\d+)/) || [])[1] || 0));

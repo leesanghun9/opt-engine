@@ -147,6 +147,7 @@ class Simulation:
         """
 
         def winner(truth):
+            """Return the index of the most profitable arm."""
             profits = [rate * value - cost for (rate, value), cost in zip(truth, self.costs)]
             return profits.index(max(profits))
 

@@ -95,7 +95,10 @@ def make_server(db: str, port: int) -> ThreadingHTTPServer:
     """
 
     class Handler(BaseHTTPRequestHandler):
+        """Turn HTTP requests into engine calls."""
+
         def _handle(self):
+            """Read the request, run it on its own database connection and reply."""
             url = urlsplit(self.path)
             parts = [unquote(p) for p in url.path.split("/") if p]
             try:
@@ -122,6 +125,7 @@ def make_server(db: str, port: int) -> ThreadingHTTPServer:
             self._send(code, payload)
 
         def _send(self, code, payload):
+            """Send a JSON response."""
             data = json.dumps(payload).encode()
             self.send_response(code)
             self.send_header("Content-Type", "application/json")
